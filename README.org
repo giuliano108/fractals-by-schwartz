@@ -1,0 +1,223 @@
+#+title: README
+
+* ~fractals-by-schwartz~
+
+In this article I'll share some tools and techniques that can be used to reconstruct the assembly source of old DOS ~.com~ programs.
+
+** Background
+
+[[https://www.pouet.net/prod.php?which=7502][Fractals by Schwartz]] is a DOS 4k intro from 1994, one of my favourites at the time. The intro displays a few effects:
+- A smooth, full-screen, transparent scroller.
+- Stone wall texture, scrolling up. The intro name "fractals" is displayed in negative colors.
+- Wobbly/scrolling Julia set fractal.
+- Two animated and intersecting height fields. They look a bit like sand waves.
+- A transition where the screen, fully white, splits horizontally. The two halves tilt inwards, revealing the next effect.
+- Julia and Mandelbrot sets, mapped and animated on a cylinder, zooming in. This part repeats indefinitely, cycling fractals and palettes.
+
+More than the namesake fractals, I was curious about the stone and the waves...
+I could guess that the stone must be a very simple algorithm (similar to the well known [[https://www.pouet.net/prod.php?which=15071][fire]] effect), but I never managed to make it look as nice. I tried to trace what the intro was doing using [[https://en.wikipedia.org/wiki/Borland_Turbo_Debugger][Turbo Debugger]], without too much success.
+
+30 years later and with better tools, I managed to reconstruct ~fractals.com~ assembly sources. I'll describe how I did it and publish the ~.asm~ code here, with Schwartz's permission. Schwartz ([[https://github.com/mtreinik][@mtreinik]]) was also so kind to dig out and allow me to share the original sources ([[./original/MAIN31.ASM][original/MAIN31.ASM]]). Big thanks! :pray:
+
+Schwart'z next intro, called Animate (1st place at Assembly 95) is available at [[https://github.com/mtreinik/animate][mtreinik/animate]]. If you're here, you might want to check that one out too.
+
+All files under [[./original/][original]] are Copyright © 1994 Schwartz.
+
+** Round-trip disassembly
+
+[[https://github.com/NationalSecurityAgency/ghidra][Ghidra]] and [[https://github.com/radareorg/radare2][Radare2]] are great Reverse Engineering tools, more than enough to understand the workings of a small, self-contained, executable like a DOS ~.com~ file. What they're not suitable for, is producing assembly listing that can be fed back to an assembler. I had some luck with the [[https://github.com/YaronKoresh/Reverse-Engineering-Tools/blob/bf2eba8a5fab61a755e4ceedcc440959737f4cc0/ghidra/Ghidra/Features/PyGhidra/ghidra_scripts/Disassemble.py][Disassemble.py]] Ghidra script, but that still required a bunch of changes to be usable for my purpose.
+
+The DOS ~.com~ files I'm interested in are:
+- Flat binary files. There's no header to parse and no processing to do. DOS loads the file /as is/ into memory at offset ~0x100~.
+- Self-contained. All the code is in the ~.com~ file itself, no external loading of libraries, …
+- In the case of demoscene 4k intros, the ~.com~ file also embeds the data it needs.
+
+So, considering the above, it should be feasible to write our own disassembler. The [[https://github.com/capstone-engine/capstone][Capstone]] library (via Python) makes this very easy, arguably less work than coercing Ghidra or Radare2 into producing the right output.
+
+*** Find the last instruction
+
+One thing our home-grown disassembler needs to know is where the code starts/end in the ~.com~ file. Everything outside these boundaries is data and shouldn't be disassembled.
+
+To get this information I loaded [[./original/FRACTALS.COM][original/FRACTALS.COM]] into Ghidra and had a look around. Ghidra is smart enough to understand what is code and what is data. If it's not mistaken (it's not), the last instruction seems to be at /memory offset/ ~0xA56~ (remember to map the file into memory starting at offset ~0x100~, just like DOS would).
+
+#+begin_src
+                             LAB_0000_0a4d                                   XREF[1]:     0000:0a3f(j)
+       0000:0a4d 66 c1 ed 02     SHR        EBP,0x2
+       0000:0a51 75 de           JNZ        LAB_0000_0a31
+       0000:0a53 66 8b c6        MOV        EAX,ESI
+       0000:0a56 c3              RET
+       0000:0a57 00              ??         00h
+       0000:0a58 00              ??         00h
+#+end_src
+
+Same thing from Radare2:
+#+begin_src shell :results output :exports both :eval never-export
+SCRIPT="
+aaa
+s 0xa4d
+pd 5
+"
+r2 -a x86 -b 16 -m 0x100 -q -c "$SCRIPT" original/FRACTALS.COM 2>/dev/null
+#+end_src
+
+#+RESULTS:
+: │       ╎   ; CODE XREF from fcn.00000a28 @ 0xa3f(x)
+: │       ╎   0000:0a4d     66c1ed02       shr ebp, 2
+: │       └─< 0000:0a51     75de           jne 0xa31
+: │           0000:0a53     668bc6         mov eax, esi
+: └           0000:0a56     c3             ret
+:             ; DATA XREF from fcn.00000a28 @ +0x46(r)
+:             0000:0a57     0000           add byte [bx + si], al
+
+Note the parameters passed to ~r2~:
+- ~-a x86~: disassembly architecture
+- ~-b 16~: the executable runs under plain DOS, we expect it to be 16-bit code. 16-bit is the "default operand size"; our executable can still use 32-bit registers where needed.
+- ~-m 0x100~: DOS ~.com~ files are loaded into memory at offset ~0x100~. We tell Radare2 to use the same mapping.
+
+*** Hand-made disassembler
+[[./disassemble.py][disassemble.py]] is a very simple disassembler written in Python using the [[https://github.com/capstone-engine/capstone][Capstone]] library. It:
+- Supports [[https://www.nasm.us/][NASM]] and [[https://en.wikipedia.org/wiki/Turbo_Assembler][TASM]] syntax (you'll see later why I had to support both).
+- Tries to generate labels for jumps/functions and data. This isn't required for round-trip disassembly, but it should make studying the code a bit easier.
+- Only works with ~.com~ files where all data is stored at the end.
+
+To use it, pass the original [[./original/FRACTALS.COM][FRACTALS.COM]] and the number of bytes to disassemble. The remaining bytes are assumed to be data.
+#+begin_src shell
+uv run disassemble.py original/FRACTALS.COM $((0xa56 - 0x100)) > dis-nasm.asm
+#+end_src
+
+And then assemble with [[https://www.nasm.us/][NASM]]:
+#+begin_src shell :results output
+nasm -f bin dis-nasm.asm -o dis-nasm.com
+#+end_src
+
+The rebuilt ~.com~ is the same size as the original, which is good:
+#+begin_src shell :results output :exports both :eval never-export
+ls -l dis-nasm.com original/FRACTALS.COM
+#+end_src
+
+#+RESULTS:
+: -rw-r--r--@ 1 giuliano  users  4031  9 Aug 11:09 dis-nasm.com
+: -rw-r--r--@ 1 giuliano  users  4031  6 Aug  1994 original/FRACTALS.COM
+
+But it's not byte-by-byte identical, which is... surprising.
+#+begin_src shell :results output :exports both :eval never-export
+python3 bindiff.py dis-nasm.com original/FRACTALS.COM | head -4
+#+end_src
+
+#+RESULTS:
+: 000B a: 50 28 C0
+: 000B b: 50 2A C0
+: 0028 a: 1F 89 E0 C1
+: 0028 b: 1F 8B C4 C1
+: [..]
+
+There are a ton of differences. If we feed the rebuilt ~.com~ back to ~disassemble.py~, what do we get?
+#+begin_src shell :results output :exports both :eval never-export
+DEBUG=1 uv run disassemble.py dis-nasm.com $((0xa56 - 0x100)) | grep -C1 '10c\t'
+#+end_src
+
+#+RESULTS:
+: 	 0109	b9 3f 50	mov	cx, 0x503f
+: 	 010c	28 c0	sub	al, al
+: 	 010e	f3 aa	rep stosb
+
+We get the same disassembly as the original!
+#+begin_src shell :results output :exports both :eval never-export
+DEBUG=1 uv run disassemble.py original/FRACTALS.COM $((0xa56 - 0x100)) | grep -C1 '10c\t'
+#+end_src
+
+#+RESULTS:
+: 	 0109	b9 3f 50	mov	cx, 0x503f
+: 	 010c	2a c0	sub	al, al
+: 	 010e	f3 aa	rep stosb
+
+This is because ~28 c0~ and ~2a c0~ are effectively the same instruction, encoded differently. We're not reading from/writing to memory, we're only involving registers in the operation so it's irrelevant if it's the first or second operand that could be treated as a pointer.
+
+#+begin_src
+28 c0 "SUB r/m8, r8" (subtract register from register/memory)
+2a c0 "SUB r8, r/m8" (subtract register/memory from register)
+#+end_src
+
+Here's another example:
+#+begin_src shell :results output :exports both :eval never-export
+DEBUG=1 uv run disassemble.py dis-nasm.com $((0xa56 - 0x100)) | grep -C1 '129\t'
+#+end_src
+
+#+RESULTS:
+: 	 0128	1f	pop	ds
+: 	 0129	89 e0	mov	ax, sp
+: 	 012b	c1 e8 04	shr	ax, 4
+
+#+begin_src shell :results output :exports both :eval never-export
+DEBUG=1 uv run disassemble.py original/FRACTALS.COM $((0xa56 - 0x100)) | grep -C1 '129\t'
+#+end_src
+
+#+RESULTS:
+: 	 0128	1f	pop	ds
+: 	 0129	8b c4	mov	ax, sp
+: 	 012b	c1 e8 04	shr	ax, 4
+
+#+begin_src
+89 e0 "MOV r/m32, r32" (move register to register/memory)
+8b c4 "MOV r32, r/m32" (move register/memory to register)
+#+end_src
+
+Despite the binary differences, [[./disassemble.py][disassemble.py]] and NASM produce a working, "rebuilt" version of [[https://www.pouet.net/prod.php?which=7502][Fractals by Schwartz]]!
+
+#+begin_src shell
+dosbox-x -set "cpu cycles=fixed 30000" -c "mount C: $PWD" -c 'c:' -c 'dis-nasm.com' >/dev/null 2>&1
+#+end_src
+
+*** Byte-by-byte match
+It'd be great if the disassembling/assembling round-trip could produce a ~.com~ file that's byte-by-byte identical to the original... Unfortunately the result we got is quite different due to NASM's instruction encoding preferences. I'm not aware of any assembler that let's you control how instructions are encoded (not even [[https://www.keystone-engine.org/][Keystone]]), so our best bet is to try some old DOS Assemblers and see what happens.
+
+I've started with [[https://en.wikipedia.org/wiki/Turbo_Assembler][TASM]] (Borland Turbo Assembler) version ~4.1~, obtained from a [[https://www.keystone-engine.org/][random place]] on the Internet. It's from 1996 while Fractals is from 1994 so not exactly "period accurate", but let's see.
+
+#+begin_src shell :result output
+dosbox-x -set "cpu cycles=fixed 30000" -c "mount C: $PWD" -c 'c:' -c 'tasm\bin\tasm /h | find Borland'
+#+end_src
+
+#+begin_quote
+Turbo Assembler  Version 4.1  Copyright (c) 1988, 1996 Borland International
+#+end_quote
+
+Setting ~STYLE = Style.TASM~ in [[./disassemble.py][disassemble.py]] and running:
+#+begin_src shell :results output
+uv run disassemble.py original/FRACTALS.COM $((0xa56 - 0x100)) > dis-tasm.asm
+dosbox-x -set "cpu cycles=fixed 30000" \
+-c "mount C: $PWD" \
+-c 'c:' \
+-c 'tasm\bin\tasm /m dis-tasm.asm' \
+-c 'tasm\bin\tlink /t dis-tasm.obj, DIS-TASM.COM'
+#+end_src
+
+Yields a one byte difference between the rebuilt ~.com~ file and the original.
+
+#+begin_src shell :results output :exports both :eval never-export
+python3 bindiff.py DIS-TASM.COM original/FRACTALS.COM
+#+end_src
+
+#+RESULTS:
+: 07D7 a: 86 FB F7
+: 07D7 b: 86 DF F7
+
+#+begin_src shell :results output :exports both :eval never-export
+DEBUG=1 uv run disassemble.py DIS-TASM.COM $((0xa56 - 0x100)) | grep '8d7\t'
+#+end_src
+
+#+RESULTS:
+: 	 08d7	86 fb	xchg	bl, bh
+
+#+begin_src shell :results output :exports both :eval never-export
+DEBUG=1 uv run disassemble.py original/FRACTALS.COM $((0xa56 - 0x100)) | grep '8d7\t'
+#+end_src
+
+#+RESULTS:
+: 	 08d7	86 df	xchg	bh, bl
+
+NASM and TASM seem to swap the source and destination registers in the ~xchg~ instruction. The outcom of the instruction is exactly the same though.
+
+While I didn't achieve identical binaries, I'm calling one byte difference good enough.
+
+** How do the stone and sand effects work?
+I still have to dig into that. Will update this repo after spending some time with reconstructed sources.
