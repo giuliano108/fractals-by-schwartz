@@ -1,11 +1,9 @@
 #+title: README
-
+#+TOC: headlines 3
 * ~fractals-by-schwartz~
-
 In this article I'll share some tools and techniques that can be used to reconstruct the assembly source of old DOS ~.com~ programs.
 
 ** Background
-
 [[https://www.pouet.net/prod.php?which=7502][Fractals by Schwartz]] is a DOS 4k intro from 1994, one of my favourites at the time. The intro displays a few effects:
 - A smooth, full-screen, transparent scroller.
 - Stone wall texture, scrolling up. The intro name "fractals" is displayed in negative colors.
@@ -24,7 +22,6 @@ Schwart'z next intro, called Animate (1st place at Assembly 95) is available at 
 All files under [[./original/][original]] are Copyright © 1994 Schwartz.
 
 ** Round-trip disassembly
-
 [[https://github.com/NationalSecurityAgency/ghidra][Ghidra]] and [[https://github.com/radareorg/radare2][Radare2]] are great Reverse Engineering tools, more than enough to understand the workings of a small, self-contained, executable like a DOS ~.com~ file. What they're not suitable for, is producing assembly listing that can be fed back to an assembler. I had some luck with the [[https://github.com/YaronKoresh/Reverse-Engineering-Tools/blob/bf2eba8a5fab61a755e4ceedcc440959737f4cc0/ghidra/Ghidra/Features/PyGhidra/ghidra_scripts/Disassemble.py][Disassemble.py]] Ghidra script, but that still required a bunch of changes to be usable for my purpose.
 
 The DOS ~.com~ files I'm interested in are:
@@ -219,5 +216,26 @@ NASM and TASM seem to swap the source and destination registers in the ~xchg~ in
 
 While I didn't achieve identical binaries, I'm calling one byte difference good enough.
 
+
 ** How do the stone and sand effects work?
-I still have to dig into that. Will update this repo after spending some time with reconstructed sources.
+The goal is to figure out how the "stone" and "sand" effects work. But more than that, have fun picking apart this beloved intro, see what can be learned about the techniques used and which modern tools can assist in the process. I'll avoid looking at the original source ([[./original/MAIN31.ASM][MAIN31.ASM]]) as much as possible.
+
+NOTE: all Python scripts are run with [[https://github.com/astral-sh/uv][uv]] .
+
+*** Stone
+Trying to guess how the scrolling stone effect works, what do we expect?
+- Set the palette.
+- Clear the framebuffer. This could be a memory buffer or directly the VGA mode 13h framebuffer at ~0xA000:0x0000~.
+- "Seed" a line by placing random pixels according to some rules, at the bottom of the screen.
+- Scrolling up the whole screen, maybe by simply ~rep movs~ a bunch of memory in the framebuffer.
+- "Propagate" the stone, this should be a mix of looking at the previous line(s) to compute the new one (RNG involved here too).
+- Repeat scroll and propagate as desired.
+
+Maybe double buffering is used or maybe not. If the intro writes directly to ~0xA000~ it should carefully wait for vsync. I don't remember if in 1994 the VGA and PC bus were fast enough to ~rep movs~ at 70hz. I seem to see a bit of screen tearing. The effect shouldn't do a lot of per-pixel (8-bit) work, on every frame it should read and write a couple of lines. Scrolling up can happen by moving 4 pixels at a time (32-bit), so reasonably fast.
+
+It should be possible for the "seed" or "propagate" steps to happen off-screen even if the frame is computed directly on ~0xA000~ and there's no back buffer. This is because the visible part of the VGA framebuffer is ~320x200=64000~ bytes, with the offset range 64000-65535 being accessible but invisible lines (about 4 of them).
+
+There's a chance the intro uses some [[https://en.wikipedia.org/wiki/Mode_X][custom]] video mode, in which case framebuffer access will be planar instead of linear (like with mode 13h).
+
+*** Palettes
+Looking for palette operations might be a good way to locate effects code. I talk about that in [[file:palettes.org][palettes.org]], with a side-track about x86 CPU emulation.

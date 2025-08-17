@@ -1,0 +1,195 @@
+#+title: Palettes
+#+TOC: headlines 3
+* Palettes
+** ~interpolate_and_set_palette~ function
+To roughly find where the stone code is located we can perhaps search for palette operations. Those should be easy to pinpoint as they involve writing to ports ~0x3C8~ and ~0x3C9~ (see [[https://wiki.osdev.org/VGA_Hardware#VGA_Registers][VGA Registers]]).
+
+This is some kind of "set palette" function, it's called 10 times throughout the code:
+#+begin_src shell :results output :exports both :eval never-export
+grep -Hni -B17 -A9 '3c[89]' dis-nasm.asm
+#+end_src
+
+#+RESULTS:
+#+begin_example
+dis-nasm.asm-774-FUNC_084c:
+dis-nasm.asm-775-	 mov	si, word [DW_0a8c]
+dis-nasm.asm-776-	 mov	di, word [DW_0a8e]
+dis-nasm.asm-777-	 mov	cx, 0x300
+dis-nasm.asm-778-LABL_0857:
+dis-nasm.asm-779-	 mov	al, byte [si]
+dis-nasm.asm-780-	 cmp	al, byte [di]
+dis-nasm.asm-781-	 je short LABL_0864
+dis-nasm.asm-782-	 jb short LABL_0862
+dis-nasm.asm-783-	 sub	byte [si], 2
+dis-nasm.asm-784-LABL_0862:
+dis-nasm.asm-785-	 inc	byte [si]
+dis-nasm.asm-786-LABL_0864:
+dis-nasm.asm-787-	 inc	si
+dis-nasm.asm-788-	 inc	di
+dis-nasm.asm-789-	 loop LABL_0857
+dis-nasm.asm-790-	 mov	si, word [DW_0a8c]
+dis-nasm.asm:791:	 mov	dx, 0x3c8
+dis-nasm.asm-792-	 sub	al, al
+dis-nasm.asm-793-	 out	dx, al
+dis-nasm.asm-794-	 inc	dx
+dis-nasm.asm-795-	 mov	cx, 0x300
+dis-nasm.asm-796-LABL_0876:
+dis-nasm.asm-797-	 lodsb
+dis-nasm.asm-798-	 out	dx, al
+dis-nasm.asm-799-	 loop LABL_0876
+dis-nasm.asm-800-	 ret
+#+end_example
+
+What this function does is interpolate between the current palette at ~SI = [DW_0a8c]~ and the target palette at ~DI = [DW_0a8e]~. It's a plain add/subtract 1 until the target red, green and blue values are reached. By finding all the places in the code that set a target palette in ~[DW_0a8e]~, we should find all the palettes in the intro.
+
+The ~0x300~ number is notable. VGA supports 256 colors made of 3 components (red, green and blue). In memory, a complete palette occupies ~256*3 = 768 = 0x300~. So functions that interact with palettes are very likely to loop through ~0x300~ iterations.
+
+So, where is ~[DW_0a8e]~ (target palette) modified in the code?.
+#+begin_src shell :results output :exports both :eval never-export
+grep -Hni 'a8e' dis-nasm.asm | grep -v :776:
+#+end_src
+
+#+RESULTS:
+: dis-nasm.asm:420:	 mov	di, word [DW_0a8e]
+: dis-nasm.asm:728:	 mov	di, word [DW_0a8e]
+: dis-nasm.asm:748:	 mov	di, word [DW_0a8e]
+: dis-nasm.asm:750:	 mov	word [DW_0a8e], di
+: dis-nasm.asm:1064:DW_0a8e:
+
+We can also use Radare2 to list which functions refer to the memory location at ~0x0a8e~.
+#+begin_src shell :results output :exports both :eval never-export
+SCRIPT="
+aaa
+axt 0x0a8e
+"
+r2 -a x86 -b 16 -m 0x100 -q -c "$SCRIPT" dis-nasm.com 2>/dev/null
+#+end_src
+
+#+RESULTS:
+: fcn.00000100 0x4aa [DATA:r--] mov di, word [0xa8e]
+: fcn.000007f2 0x7f7 [DATA:r--] mov di, word [0xa8e]
+: fcn.00000811 0x814 [DATA:r--] mov di, word [0xa8e]
+: fcn.00000811 0x81c [DATA:r--] mov word [0xa8e], di
+: fcn.0000084c 0x850 [DATA:r--] mov di, word [0xa8e]
+
+~84c~ is the ~interpolate_and_set_palette~ function we've seen before. There are two more, plus a reference from "main" (that is the function starting at ~0x100~).
+
+** ~generate_palette~ function and x86 CPU emulation
+
+~811~ is interesting, let's have a look at it:
+#+begin_src asm
+          generate_palette
+0000:0811        PUSH       ES
+0000:0812        PUSH       DS
+0000:0813        POP        ES
+0000:0814        MOV        DI,word ptr [palette_target]    ; swap the target and current palettes
+0000:0818        XCHG       word ptr [palette_current],DI   ; 0x0a8c
+0000:081c        MOV        word ptr [palette_target],DI    ; 0x0a8e
+0000:0820        SUB        CH,CH              ; loop counter - a trick to iterate 256 times, see below
+          LAB_0000_0822
+0000:0822        MOV        AL,CH
+0000:0824        MOV        CL,BL
+0000:0826        AND        CL,0xf
+0000:0829        SHR        AL,CL
+0000:082b        MOV        AH,CH
+0000:082d        MOV        CL,BL
+0000:082f        SHR        CL,0x4
+0000:0832        SHR        AH,CL
+0000:0834        AND        AX,0x3f3f          ; clamp r and g to the 0-63 range
+0000:0837        STOSW      ES:DI
+0000:0838        MOV        AL,CH
+0000:083a        MOV        CL,BH
+0000:083c        SHR        AL,CL
+0000:083e        AND        AL,0x3f            ; clamp b to the 0-63 range
+0000:0840        STOSB      ES:DI
+0000:0841        DEC        CH                 ; on the first iteration, this gets decremented to 0xFF
+0000:0843        JNZ        LAB_0000_0822      ; so we count from 256 down to 0
+0000:0845        MOV        AX,0xa000
+0000:0848        MOV        ES,AX              ; feels like a mistake, we set ES
+0000:084a        POP        ES                 ; ...just to overwrite it with what's on the stack?
+0000:084b        RET
+#+end_src
+
+This function takes a "seed" in ~BX~, and generates a new target palette. I don't think this is the stone or sand palette, more likely the function generates colors for the fractals. Regardless, I'm curious to see the output.
+For that, there are a few options:
+- Use the DOSBox debugger. This is tedious: the ~generate_palette~ function is called a number of times so I'd have to place a breakpoint on the ~RET~, type commands to dump a memory range to file, continue running, …
+- [[https://github.com/Baron-von-Riedesel/DOS-debug][Debug/X]] might work as a "scriptable" debugger to automate the comands I'd have to type manually into ~DEBUGBOX~.
+- Take the assembly function, embed it in C or C++.
+- Run the function through an x86 emulator and peek into the (emulated) machine state.
+
+Let's try the latter. The plan is to:
+- Extract the function code (the assembly listing).
+- Pass it to NASM for assembly.
+- Pass the resulting binary code to [[https://www.unicorn-engine.org/][Unicorn]] for emulation.
+
+The plan worked really well, as you can see in [[./re/func_generate_palette.py][re/func_generate_palette.py]].
+
+I've collected a bunch of palette seeds by simply running ~grep -B1 -i '811'~ and noting the value of BX before the function call. An additional array of 8 seeds is stored @ ~0x0adb~.
+[[https://www.unicorn-engine.org/][Unicorn]] is able to run the ~generate_palette~ function with minimal changes (just supply the pointers/arrays it needs). A bit more Python code and we can show the seeds alongside the palettes they generate.
+
+[[file:./re/palettes.png]]
+
+It's really cool to see all the variations the small ~generate_palette~ function can produce… What it doesn't make, is the stone palette. For that one, we have to look elsewhere.
+
+** Stone palette
+
+Looking around all the places where the ~interpolate_and_set_palette~ (~84c~) is called:
+
+#+begin_src shell :results output :exports both :eval never-export
+SCRIPT="
+aaa
+axt 0x084c
+"
+r2 -a x86 -b 16 -m 0x100 -q -c "$SCRIPT" dis-nasm.com 2>/dev/null
+#+end_src
+
+#+RESULTS:
+#+begin_example
+[..]
+fcn.00000100 0x2d2 [CALL:--x] call fcn.0000084c
+fcn.00000100 0x2da [CALL:--x] call fcn.0000084c
+[..]
+#+end_example
+
+…we find where the stone palette is generated:
+
+#+begin_src asm
+0000:02d2        CALL       interpolate_and_set_palette
+0000:02d5        MOV        AX,0x13
+0000:02d8        INT        0x10
+0000:02da        CALL       interpolate_and_set_palette
+0000:02dd        SUB        CL,CL  ; same trick to iterate 256 times we've seen before
+0000:02df        MOV        SI,0xcdd                   ; sine_table
+0000:02e2        MOV        DI,0x13ff                  ; palette destination buffer
+          gen_fire_palette_loop
+0000:02e5        MOV        AL,byte ptr [SI + 0x3f]    ; R value is sine_table[x+63]
+0000:02e8        ADD        AX,0x80                    ; ...  +128            I guess the sine values range is -128..127 . This sum makes them 0..255
+0000:02eb        SHR        AL,0x2                     ; ...  /4              new range 0..63
+0000:02ee        AND        AL,0x3f                    ; ... bitwise AND 63   make sure the values are clamped
+0000:02f0        STOSB      ES:DI                      ; store R in the destination buffer
+0000:02f1        MOV        AL,byte ptr [SI + 0x20]    ; G value, same math as with R, with a different offset
+0000:02f4        ADD        AX,0x80
+0000:02f7        SHR        AL,0x2
+0000:02fa        STOSB      ES:DI
+0000:02fb        LODSB      SI                         ; no offset for B
+0000:02fc        ADD        AX,0x80
+0000:02ff        SHR        AL,0x2
+0000:0302        STOSB      ES:DI
+0000:0303        DEC        CL
+0000:0305        JNZ        gen_fire_palette_loop
+0000:0307        MOV        BP,0x13a
+0000:030a        MOV        AX,0xa000
+0000:030d        MOV        ES,AX
+#+end_src
+
+To dump the palette data we can (assuming we're running the intro under the DOSBox debugger):
+- set a breakpoint at ~30d~ (type ~BP cs:30d~)
+- hit F5 to let the intro run until the breakpoint is hit
+- type ~memdumpbin es:13ff 300~ to save the ~0x300~ bytes of pallete data to file
+
+It's interesting to note that the breakpoint activates right after the first text scroller and before the stone effect. This means we're really close to the stone effect code.
+
+[[./re/stone_palette.py][re/stone_palette.py]] displays the memory dump we've grabbed: the actual palette plus the individual red, green and blue curves (remember VGA color component values go from 0 to 63).
+
+Looks like the individual RGB values follow sine curves with different offsets (different phases)… That's what the palette generating function does (check the comments in the assembly listing above).
+[[./re/stone-palette.png]]
