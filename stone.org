@@ -1,0 +1,213 @@
+#+OPTIONS: toc:nil
+#+OPTIONS: ^:nil
+#+TOC: headlines 3
+* Stone effect
+In [[./palettes.org][palettes.org]], we found and reverse engineered the code (somewhere between memory offset ~0x2d2~ and ~0x307~) responsible for generating the stone colors. We also determined that it's executed immediately before the scrolling stone effect itself. Right before palette generation (at ~0x2d5~) plain old VGA mode 13h is activated, meaning that no weird video modes are being used.
+
+Stepping a bit forward using the DOSBox debugger, we immediately stumble upon the 3 scrolling loops.
+- The first loop scrolls the stone up, before the logo is shown.
+- The second, in addition to scrolling, superimposes the "fractals" logo to the background. It simply adds the logo pixel value to what's already in the framebuffer at ~0xa000~ (the ~ES~ segment register points there).
+- The third scrolls some more before moving on to the next intro part.
+
+#+begin_src asm
+0000:0307       MOV        BP,0x13a
+0000:030a       MOV        AX,0xa000
+0000:030d       MOV        ES,AX
+           stone_scroll_before_logo
+0000:030f       CALL       FUN_0000_033f
+0000:0312       PUSH       BP
+0000:0313       CALL       interpolate_and_set_palette     ; this is 0x84c, we've already discussed what the function does
+0000:0316       POP        BP
+0000:0317       DEC        BP
+0000:0318       JNZ        stone_scroll_before_logo
+0000:031a       MOV        BP,0x1c
+0000:031d       MOV        SI,0x16ff
+           stone_scroll_during_logo
+0000:0320       CALL       FUN_0000_033f
+0000:0323       MOV        DI,0xf8c0
+0000:0326       MOV        CX,0x280
+           logo_draw
+0000:0329       LODSB      SI
+0000:032a       ADD        byte ptr ES:[DI],AL             ; superimpose the logo
+0000:032d       INC        DI
+0000:032e       DEC        CX
+0000:032f       JNZ        logo_draw
+0000:0331       DEC        BP
+0000:0332       JNZ        stone_scroll_during_logo
+0000:0334       MOV        BP,0x26
+           stone_scroll_after_logo
+0000:0337       CALL       FUN_0000_033f
+0000:033a       DEC        BP
+0000:033b       JNZ        stone_scroll_after_logo
+#+end_src
+
+So it's obvious that the function at ~0x33f~ is the one that generates one ore more scanlines worth of stone and scrolls the screen up. Let's have a look at it.
+
+#+begin_src asm
+           stone_generate_and_scroll
+0000:033f       PUSHA
+0000:0340                     PUSH       DS
+0000:0341       PUSH       ES
+0000:0342       POP        DS                               ; DS = ES = 0xa000
+0000:0343       CALL       wait_for_retrace
+0000:0346       SUB        DI,DI                            ; DI = 0
+0000:0348       MOV        SI,640                           ; 320*2
+0000:034b       MOV        CX,32320                         ; 320x200/2 + 320*2/2
+0000:034e       MOVSW.REP  ES:DI,SI                         ; move 2 pixels at a time
+0000:0350       POP        DS                               ; DS is restored to its previous value (same as CS)
+0000:0351       MOV        DI,64640                         ; 320*200 + 320*2
+0000:0354       MOV        SI,640                           ; just a loop counter for 2 lines of pixels
+           LAB_0000_0357
+0000:0357       CALL       FUN_0000_0279
+0000:035a       SAR        AX,0xc                           ; Divide by 2^12, preserving sign
+0000:035d       INC        AX
+0000:035e       SUB        DX,DX                            ; DX = 0
+0000:0360       SUB        BX,BX                            ; BX = 0
+0000:0362       MOV        DL,byte ptr ES:[DI + 0xfec0]     ; This is DI - 320
+0000:0367       MOV        BL,byte ptr ES:[DI + 0xfec1]     ; This is DI - 319
+0000:036c       ADD        BX,DX
+0000:036e       SAR        BX,0x1                           ; Divide by two, preserving sign
+0000:0370       ADD        AX,BX
+0000:0372       STOSB      ES:DI
+0000:0373       DEC        SI
+0000:0374       JNZ        LAB_0000_0357
+0000:0376       POPA
+0000:0377       RET
+#+end_src
+
+The first part scrolls the screen up. We'll ignore the ~wait_for_retrace~ function as that's [[https://stackoverflow.com/questions/67066755/assembly-x86-16-bit-vsync-screen-tearing][common enough]].
+
+So we've got:
+- A ~rep movsw~ that copies 2 pixels at a time (two bytes) from ~DS:SI~ to ~ES:DI~.
+- ~ES~ is set to ~0xa000~ by the caller. In the function, ~DS = ES~. This means pixels are copied from the VGA framebuffer to the VGA framebuffer.
+- ~CX = 32320~ corresponds to 202 lines. Remember that every line is 320 pixels, one pixel is one byte, and 2 pixels are copied at a time. ~32320 = 320*202/2~.
+- The destination of the copy (~DI~) is always zero, that is the beginning of the screen.
+- The source offset (~SI~) is 640, which corresponds to the third visibile line.
+- If we number our lines starting at zero, the function copies lines from 2 to 203 (inclusive) "back" onto lines from 0 to 201 (inclusive). Again, the copy happens 2 pixels at a time.
+- 4 lines (from line number 200 to 203 inclusive) are effectively "off screen", they exist in the framebuffer but aren't displayed.
+
+What follows is the core of the stone algorithm… We'll get to ~FUN_0000_0279~ in a bit, but we can already tell that:
+- Stone pixels are generated starting at ~DI = 64640~ which is line number 202.
+- 640 stone pixels are generated (~SI~ is the loop counter), so 2 lines.
+- Previous stone pixels are used to generate new stone pixels. This happens in the ~MOV DL~ and ~MOV BL~ instructions. ~0xfec0~ and ~0xfec1~ are negative numbers corresponding to -320 and -319. So we look at the pixel immediately above the current one and the pixel above and to the right. This makes the stone appear to be "developing" at a slant, towards the bottom left.
+- The two previous pixels are averaged and added to whatever ~FUN_0000_0279~ returned (plus some math).
+
+What does ~FUN_0000_0279~ do?
+
+#+begin_src asm
+           FUN_0000_0279
+0000:0279       MOV        AX,[WORD_0000_10ce]
+0000:027c       MOV        CX,word ptr [WORD_0000_10d0]
+0000:0280       ADD        AX,CX
+0000:0282       ROL        AX,CL
+0000:0284       ADD        CX,0x1234
+0000:0288       ROR        CX,0x1
+0000:028a       MOV        [WORD_0000_10ce],AX
+0000:028d       MOV        word ptr [WORD_0000_10d0],CX
+0000:0291       ADD        AX,word ptr [WORD_0000_10d2]
+0000:0295       DEC        word ptr [WORD_0000_10d2]
+0000:0299       RET
+#+end_src
+
+It looks like a random number generator, storing its state at addresses ~10ce~ and ~10d0~. ~10d2~ points to a counter that gets decremented each time the RNG is called, perhaps it's responsible for the stone gradually changing color towards the bottom of the screen (this turned out not to be the case).
+
+This function (and the calling code) are compact enough that I should be able to leverage x86 emulation (like I did in [[./palettes.org][palettes.org]]) to play around and see what they do. The last bit of info to gather  is the state of all the "input variables" plus the starting color of the framebuffer, but I'll do that using the DOSBox debugger (turns out all these values are zero).
+
+[[./re/stone_emulated.py][re/stone_emulated.py]] runs the original stone code. It's basically the unmodified disassembled source, surrounded by a bit of logic to grab/stich 4 VGA screens into a single image.
+
+Now that I've got a true-to-the-original capture of the stone, I can try reimplementing the effect in plain Python. I would also like to check if:
+- The RNG is special (important for the look of the effect).
+- What is causing the "speckles" in the stone. Neither the palette nor the RNG should have discontinuities, so perhaps they are due to integer overflow?
+- Why the stone "fades" towards the bottom.
+
+[[./re/stone_reimplemented.py][re/stone_reimplemented.py]] is a Python reimplementation of the code, it produces identical output to the assembly original (just the colors are a tiny bit off because of numerical differences between Schartz's precomputed sine table and Python's ~math.sin()~).
+
+Here's what the RNG looks like. There's some low-level bit wrangling to be mindful of, f.e. the fact that the caller treats the result as a signed 16-bit integer. We can infer this from the ~sar ax, 0xc~ that immediately follows the RNG call in the ASM source (~sar~ is "shift arithmetic right", it takes the sign bit into account).
+In the end, Schwart's RNG appears to be "just" a RNG (not specific to the stone effect), it can be replaced with ~random.randint(-32768,32767)~.
+
+#+begin_src python
+def make_rng(which):
+    if which == 'schwartz':
+        a, b, c = (np.uint16(0), np.uint16(0), np.uint16(0))
+        def rng():
+            nonlocal a, b, c
+            a = rol(a + b, b & 0xff)
+            b = ror(b + 0x1234, 1)
+            r = a + c
+            c -= 1
+            return uint_to_int(int(r), 16)
+    elif which == 'python':
+        def rng():
+            return random.randint(-32768,32767)
+    else:
+        raise RuntimeError('not implemented')
+    return rng
+#+end_src
+
+…and this is the stone algorithm:
+
+#+begin_src python
+    w = 320
+    h = 200*4
+    rng = make_rng('schwartz')
+    pixels = bytearray(w*h)
+
+    i = w*2
+    while i < w*h:
+        r = (rng() // 2**12) + 1
+        carryover = (pixels[i - w] + pixels[i - w + 1]) // 2
+        pixels[i] = (r + carryover) % 256
+        i += 1
+#+end_src
+
+It boils down to averaging two neighboring pixels at ~(x,y-1)~ and ~(x+1,y-1)~ and adding a (weighted) random number.
+
+#+begin_src shell :results output :exports both :eval never-export
+magick \
+  \( re/stone_emulated.png -background white -splice 0x80 -gravity north -pointsize 24 -font Futura-Condensed-Medium -annotate +0+10 "Emulated" \) \
+  \( re/stone_reimplemented_schwartz_rng.png -background white -splice 0x80 -gravity north -pointsize 24 -font Futura-Condensed-Medium -annotate +0+10 "Reimplemented,\nSchwartz rng" \) \
+  \( re/stone_reimplemented_python_rng.png -background white -splice 0x80 -gravity north -pointsize 24 -font Futura-Condensed-Medium -annotate +0+10 "Reimplemented,\nPython rng" \) \
+  -background white +smush 1 +repage re/stone.png
+#+end_src
+
+[[./re/stone.png]]
+
+The "speckles" in the stone are caused by numerical overflow. Let's illustrate:
+#+begin_src
+ y/x     199 200
+    +---+---+---+---+
+    |   |   |250|254|
+    +---+---+---+---+
+ 297|   |237|2  |   |
+    +---+---+---+---+
+ 298|   |120|   |   |
+    +---+---+---+---+
+#+end_src
+
+The pixel at ~(200,297)~ is computed by averaging two neighbouring colors (250 and 254) and adding a random number (in this example which I grabbed from the debugger, the random number was 6). The result is ~(250+254)//2 + 6 = 258~. Since VGA pixels are 8-bit, we overflow and store ~258 modulo 256 = 2~ in the framebuffer.
+
+At ~(188,198)~ we're averaging 237 and 2. If you check the palette at the bottom of [[./palettes.org][palettes.org]] you can see how 2 and 237 will both be a orange/yellow-ish color but halfway between them there's blue… This causes one of those discontinuity-like speckles to form.
+
+Clamping the pixel value to 255 gets rid of the speckles but makes the output less visually interesting, in my opinion.
+
+The last question to answer is why the stone "fades" towards the bottom.
+
+To recap: each pixel on a line is the average of two neighbours taken from the line above. The average is perturbed by the RNG (the noise).
+
+#+begin_src python
+r = (rng() // 2**12) + 1
+carryover = (pixels[i - w] + pixels[i - w + 1]) // 2
+pixels[i] = (r + carryover) % 256
+#+end_src
+
+Let's assume we hit this bit of code when:
+- The framebuffer is a solid color ~C~ (all bytes set to the same value ~C~).
+- We are at the start of the second line (~i = w~).
+- We changed ~rng()~ so that it always returns 0.
+
+Given these conditions:
+- ~r = 1~
+- ~carryover = (C + C) / 2 = C~
+- ~pixels[i] = 1 + C~
+
+We see how a whole line of pixels will be set to whatever the previous line color was, plus 1. The same repeats for every line: every line will be the color of the previous, plus one. This is the reason why the stone appears to fade towards the bottom of the screen. We have a base "signal" that slides through the palette on every line. To the base signal randomness and carryover are added to create the effect.

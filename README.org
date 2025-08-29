@@ -1,7 +1,10 @@
-#+title: README
+#+OPTIONS: toc:nil
+#+OPTIONS: ^:nil
 #+TOC: headlines 3
 * ~fractals-by-schwartz~
 In this article I'll share some tools and techniques that can be used to reconstruct the assembly source of old DOS ~.com~ programs.
+
+This README sets the stage and covers writing a small, custom, disassembler. [[./palettes.org][palettes.org]] meanders into x86 emulation and gets close to the target (a specific subset of the progam's behaviour). [[./stone.org][stone.org]] explains how the target works and provides a Python rewrite.
 
 ** Background
 [[https://www.pouet.net/prod.php?which=7502][Fractals by Schwartz]] is a DOS 4k intro from 1994, one of my favourites at the time. The intro displays a few effects:
@@ -13,7 +16,7 @@ In this article I'll share some tools and techniques that can be used to reconst
 - Julia and Mandelbrot sets, mapped and animated on a cylinder, zooming in. This part repeats indefinitely, cycling fractals and palettes.
 
 More than the namesake fractals, I was curious about the stone and the waves...
-I could guess that the stone must be a very simple algorithm (similar to the well known [[https://www.pouet.net/prod.php?which=15071][fire]] effect), but I never managed to make it look as nice. I tried to trace what the intro was doing using [[https://en.wikipedia.org/wiki/Borland_Turbo_Debugger][Turbo Debugger]], without too much success.
+I could guess that the stone must be a very simple algorithm (similar to the well known [[https://www.pouet.net/prod.php?which=15071][fire]] effect), but I never managed to make it look as nice. At the time, I tried to rip^H trace what the intro was doing using [[https://en.wikipedia.org/wiki/Borland_Turbo_Debugger][Turbo Debugger]], without too much success.
 
 30 years later and with better tools, I managed to reconstruct ~fractals.com~ assembly sources. I'll describe how I did it and publish the ~.asm~ code here, with Schwartz's permission. Schwartz ([[https://github.com/mtreinik][@mtreinik]]) was also so kind to dig out and allow me to share the original sources ([[./original/MAIN31.ASM][original/MAIN31.ASM]]). Big thanks! :pray:
 
@@ -27,7 +30,7 @@ All files under [[./original/][original]] are Copyright © 1994 Schwartz.
 The DOS ~.com~ files I'm interested in are:
 - Flat binary files. There's no header to parse and no processing to do. DOS loads the file /as is/ into memory at offset ~0x100~.
 - Self-contained. All the code is in the ~.com~ file itself, no external loading of libraries, …
-- In the case of demoscene 4k intros, the ~.com~ file also embeds the data it needs.
+- With demoscene 4k intros, all data is embedded the ~.com~.
 
 So, considering the above, it should be feasible to write our own disassembler. The [[https://github.com/capstone-engine/capstone][Capstone]] library (via Python) makes this very easy, arguably less work than coercing Ghidra or Radare2 into producing the right output.
 
@@ -35,7 +38,7 @@ So, considering the above, it should be feasible to write our own disassembler. 
 
 One thing our home-grown disassembler needs to know is where the code starts/end in the ~.com~ file. Everything outside these boundaries is data and shouldn't be disassembled.
 
-To get this information I loaded [[./original/FRACTALS.COM][original/FRACTALS.COM]] into Ghidra and had a look around. Ghidra is smart enough to understand what is code and what is data. If it's not mistaken (it's not), the last instruction seems to be at /memory offset/ ~0xA56~ (remember to map the file into memory starting at offset ~0x100~, just like DOS would).
+To get this information I loaded [[./original/FRACTALS.COM][original/FRACTALS.COM]] into Ghidra and had a look around. Ghidra is smart enough to understand what is code and what is data. If it's not mistaken (it's not), the last instruction is at /memory offset/ ~0xA56~ (remember to map the file into memory starting at offset ~0x100~, just like DOS would).
 
 #+begin_src
                              LAB_0000_0a4d                                   XREF[1]:     0000:0a3f(j)
@@ -96,7 +99,7 @@ ls -l dis-nasm.com original/FRACTALS.COM
 : -rw-r--r--@ 1 giuliano  users  4031  9 Aug 11:09 dis-nasm.com
 : -rw-r--r--@ 1 giuliano  users  4031  6 Aug  1994 original/FRACTALS.COM
 
-But it's not byte-by-byte identical, which is... surprising.
+But it's not byte-by-byte identical, which is… surprising.
 #+begin_src shell :results output :exports both :eval never-export
 python3 bindiff.py dis-nasm.com original/FRACTALS.COM | head -4
 #+end_src
@@ -168,7 +171,7 @@ dosbox-x -set "cpu cycles=fixed 30000" -c "mount C: $PWD" -c 'c:' -c 'dis-nasm.c
 *** Byte-by-byte match
 It'd be great if the disassembling/assembling round-trip could produce a ~.com~ file that's byte-by-byte identical to the original... Unfortunately the result we got is quite different due to NASM's instruction encoding preferences. I'm not aware of any assembler that let's you control how instructions are encoded (not even [[https://www.keystone-engine.org/][Keystone]]), so our best bet is to try some old DOS Assemblers and see what happens.
 
-I've started with [[https://en.wikipedia.org/wiki/Turbo_Assembler][TASM]] (Borland Turbo Assembler) version ~4.1~, obtained from a [[https://www.keystone-engine.org/][random place]] on the Internet. It's from 1996 while Fractals is from 1994 so not exactly "period accurate", but let's see.
+I've started with [[https://en.wikipedia.org/wiki/Turbo_Assembler][TASM]] (Borland Turbo Assembler) version ~4.1~, obtained from a random place on the Internet. It's from 1996 while Fractals is from 1994 so not exactly "period accurate", but let's see.
 
 #+begin_src shell :result output
 dosbox-x -set "cpu cycles=fixed 30000" -c "mount C: $PWD" -c 'c:' -c 'tasm\bin\tasm /h | find Borland'
@@ -212,15 +215,18 @@ DEBUG=1 uv run disassemble.py original/FRACTALS.COM $((0xa56 - 0x100)) | grep '8
 #+RESULTS:
 : 	 08d7	86 df	xchg	bh, bl
 
-NASM and TASM seem to swap the source and destination registers in the ~xchg~ instruction. The outcom of the instruction is exactly the same though.
+NASM and TASM seem to swap the source and destination registers in the ~xchg~ instruction. The outcome of the instruction is exactly the same though.
 
-While I didn't achieve identical binaries, I'm calling one byte difference good enough.
+While I didn't achieve identical binaries, I'm calling a one byte difference good enough.
 
 
-** How do the stone and sand effects work?
-The goal is to figure out how the "stone" and "sand" effects work. But more than that, have fun picking apart this beloved intro, see what can be learned about the techniques used and which modern tools can assist in the process. I'll avoid looking at the original source ([[./original/MAIN31.ASM][MAIN31.ASM]]) as much as possible.
+** How does the stone effect work?
+The goal is to figure out how the "stone" effect works. But more than that, have fun picking apart this beloved intro, see what can be learned about the techniques used and which modern tools can assist in the process. I'll avoid looking at the original source ([[./original/MAIN31.ASM][MAIN31.ASM]]) as much as possible.
 
 NOTE: all Python scripts are run with [[https://github.com/astral-sh/uv][uv]] .
+
+*** Palettes
+Looking for palette operations might be a good way to locate effects code. I talk about that in [[./palettes.org][palettes.org]], with a side-track about x86 CPU emulation.
 
 *** Stone
 Trying to guess how the scrolling stone effect works, what do we expect?
@@ -228,14 +234,26 @@ Trying to guess how the scrolling stone effect works, what do we expect?
 - Clear the framebuffer. This could be a memory buffer or directly the VGA mode 13h framebuffer at ~0xA000:0x0000~.
 - "Seed" a line by placing random pixels according to some rules, at the bottom of the screen.
 - Scrolling up the whole screen, maybe by simply ~rep movs~ a bunch of memory in the framebuffer.
-- "Propagate" the stone, this should be a mix of looking at the previous line(s) to compute the new one (RNG involved here too).
-- Repeat scroll and propagate as desired.
+- "Propagate" the stone, this should be a mix of looking at the previous line(s) to compute the new one plus some randomness.
+- Repeat scroll, repeat propagate.
 
 Maybe double buffering is used or maybe not. If the intro writes directly to ~0xA000~ it should carefully wait for vsync. I don't remember if in 1994 the VGA and PC bus were fast enough to ~rep movs~ at 70hz. I seem to see a bit of screen tearing. The effect shouldn't do a lot of per-pixel (8-bit) work, on every frame it should read and write a couple of lines. Scrolling up can happen by moving 4 pixels at a time (32-bit), so reasonably fast.
 
 It should be possible for the "seed" or "propagate" steps to happen off-screen even if the frame is computed directly on ~0xA000~ and there's no back buffer. This is because the visible part of the VGA framebuffer is ~320x200=64000~ bytes, with the offset range 64000-65535 being accessible but invisible lines (about 4 of them).
 
-There's a chance the intro uses some [[https://en.wikipedia.org/wiki/Mode_X][custom]] video mode, in which case framebuffer access will be planar instead of linear (like with mode 13h).
+There's a chance the intro uses some [[https://en.wikipedia.org/wiki/Mode_X][custom]] video mode, in which case framebuffer access will be planar instead of linear (VGA mode 13h is linear).
 
-*** Palettes
-Looking for palette operations might be a good way to locate effects code. I talk about that in [[file:palettes.org][palettes.org]], with a side-track about x86 CPU emulation.
+Spelunking continues in [[./stone.org][stone.org]]…
+
+
+** Trivia
+- A similar stone texture (distorted) is used as a backdrop in [[https://www.pouet.net/prod.php?which=5901][A.C.E. BBS (4) by NoooN]]. Recently I thought I spotted it in [[https://www.pouet.net/prod.php?which=1105][Heaven by NoooN]] too. Sure enough, Heaven's infofile says:
+
+#+begin_quote
+and a thanx to schwartz who first invented the fire purple
+background and to karl for making it in 37 bytes
+#+end_quote
+
+- In the original [[./original/MAIN31.ASM][source code]], the effect is called "desert".
+
+- Halfway through writing this, I came across a textfile from Schwartz himself, explaining the effects in the intro! [[https://www.enlight.ru/demo/faq/smth.phtml?query=alg_fractals][DEMO.DESIGN FAQ]] is the link (that Google didn't help finding), but I've also put the text in [[./original/whats-behind-it.txt][original/whats-behind-it.txt]] for preservation.

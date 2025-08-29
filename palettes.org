@@ -1,4 +1,5 @@
-#+title: Palettes
+#+OPTIONS: toc:nil
+#+OPTIONS: ^:nil
 #+TOC: headlines 3
 * Palettes
 ** ~interpolate_and_set_palette~ function
@@ -103,16 +104,16 @@ r2 -a x86 -b 16 -m 0x100 -q -c "$SCRIPT" dis-nasm.com 2>/dev/null
 0000:083e        AND        AL,0x3f            ; clamp b to the 0-63 range
 0000:0840        STOSB      ES:DI
 0000:0841        DEC        CH                 ; on the first iteration, this gets decremented to 0xFF
-0000:0843        JNZ        LAB_0000_0822      ; so we count from 256 down to 0
+0000:0843        JNZ        LAB_0000_0822      ; so we count from 255 down to 0
 0000:0845        MOV        AX,0xa000
-0000:0848        MOV        ES,AX              ; feels like a mistake, we set ES
+0000:0848        MOV        ES,AX              ; seems like a mistake, we set ES
 0000:084a        POP        ES                 ; ...just to overwrite it with what's on the stack?
 0000:084b        RET
 #+end_src
 
 This function takes a "seed" in ~BX~, and generates a new target palette. I don't think this is the stone or sand palette, more likely the function generates colors for the fractals. Regardless, I'm curious to see the output.
 For that, there are a few options:
-- Use the DOSBox debugger. This is tedious: the ~generate_palette~ function is called a number of times so I'd have to place a breakpoint on the ~RET~, type commands to dump a memory range to file, continue running, …
+- Use the DOSBox debugger. This is tedious: the ~generate_palette~ function is called a number of times so I'd have to place a breakpoint on the ~RET~, type commands to dump a memory range to file (to capture the function's output), continue running, …
 - [[https://github.com/Baron-von-Riedesel/DOS-debug][Debug/X]] might work as a "scriptable" debugger to automate the comands I'd have to type manually into ~DEBUGBOX~.
 - Take the assembly function, embed it in C or C++.
 - Run the function through an x86 emulator and peek into the (emulated) machine state.
@@ -125,11 +126,11 @@ Let's try the latter. The plan is to:
 The plan worked really well, as you can see in [[./re/func_generate_palette.py][re/func_generate_palette.py]].
 
 I've collected a bunch of palette seeds by simply running ~grep -B1 -i '811'~ and noting the value of BX before the function call. An additional array of 8 seeds is stored @ ~0x0adb~.
-[[https://www.unicorn-engine.org/][Unicorn]] is able to run the ~generate_palette~ function with minimal changes (just supply the pointers/arrays it needs). A bit more Python code and we can show the seeds alongside the palettes they generate.
+[[https://www.unicorn-engine.org/][Unicorn]] is able to run the ~generate_palette~ function with minimal changes (just supply the pointers/arrays it needs). Add a bit of Python code and we can show the seeds alongside the palettes they generate.
 
-[[file:./re/palettes.png]]
+[[./re/palettes.png]]
 
-It's really cool to see all the variations the small ~generate_palette~ function can produce… What it doesn't make, is the stone palette. For that one, we have to look elsewhere.
+It's really cool to see all the variations the small ~generate_palette~ function can produce… What it doesn't make though, is the stone palette. For that one, we have to look elsewhere.
 
 ** Stone palette
 
@@ -192,4 +193,4 @@ It's interesting to note that the breakpoint activates right after the first tex
 [[./re/stone_palette.py][re/stone_palette.py]] displays the memory dump we've grabbed: the actual palette plus the individual red, green and blue curves (remember VGA color component values go from 0 to 63).
 
 Looks like the individual RGB values follow sine curves with different offsets (different phases)… That's what the palette generating function does (check the comments in the assembly listing above).
-[[./re/stone-palette.png]]
+[[./re/stone_palette.png]]

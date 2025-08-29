@@ -1,0 +1,195 @@
+              F   R   A   C   T   A   L   S
+
+                     - by schwartz -
+                - what's behind it? v1.0-
+
+
+Hello, world! Some people have asked me about the techniques in
+my 4k intro Fractals, so I wrote this little document to share
+my knowledge with you all. My english and writing abilities are
+a bit limited, so please don't blame yourself if you think this
+text goes beyond your comprehension. And please, if someone
+understands any of the things described in this document, write
+a better document and send it to me!
+
+
+- DESERT -
+
+This is a simple flame-like bitmap effect, but with a neat
+palette looks quite nice. Each line is based on the previous
+line so that the color for every pixel is defined by taking the
+average of the two pixels above it and adding a little random
+number to it. In pseudocode:
+
+for y = 1 to maxlines {
+  for x = 1 to 320 {
+    color = getpixel(x,199) + getpixel(x+1,199) + random(-8..7);
+    putpixel(x,200,color);
+  }
+  copy_screen_one_line_up;
+}
+
+The scrolling was originally done in hardware, but the vga 64kb
+wraparound in mode 13h doesn't seem to work on some vgas
+(including the compo machine) and I had to change it to a rep
+movsw -copy. Is that a glitch in the svga adapters or just a
+feature that works only on plain vga cards and some svgas (like
+mine)?
+
+
+- FRACTAL WOBBLING -
+
+Both of the wobblings use a 128x128 bitmap that were calculated
+during the 'loading...' message. The stretching is done by
+adding some sine values to the bitmap cordinates, and cycling
+through the sine table.
+
+
+- PLASMA INTERFERENCE (?) -
+
+This effect uses two 128x128 bitmaps as height maps. The bitmaps
+are calculated by using simple sinetable plasma. The colors in
+the bitmaps represent different heights on the screen. The other
+bitmap is colored cyan, while the other is gray. When the two
+bitmaps intersected, we always take pixel from the bitmap that is
+closer to us (has the highest color). The shading is done by
+taking the difference of two adjacent pixels and adjusting
+according to the height. Trying to do pseudocode:
+
+for y = 1 to 200 {
+  for x = 1 to 320 {
+    if bitmap1[x,y]>bitmap2[x,y] {
+      color = bitmap1[x,y] - bitmap1[x-1,y] + (bitmap1[x,y]/8);
+    } else {
+      color = bitmap2[x,y] - bitmap2[x-1,y] + (bitmap2[x,y]/8);
+    }
+    putpixel(x,y,color);
+  }
+}
+
+
+- REALTIME FRACTAL ZOOMING -
+
+Uhh, this is the hardest one to explain. Firstly, the screen
+redrawing is done a bit like the good old lense effect. What we
+have is a mirrored 320*100 array of word indexes to a 256*256
+bitmap. The coordinate axes go a bit like the longitudes and
+latitudes at the north pole. First axis (longitude) goes
+straight away from the origo, and the second axis (latitude)
+goes in a circle around the origo. With these axes we can rotate
+the bitmap by altering the second coordinate, and zoom in or out
+the bitmap by altering the first coordinate. Now it's just a
+matter of calculating the bitmap correctly so that it will look
+right on our coordinate system. Every time we zoom one step in,
+each latitude grows a bit and a new one is added to the center
+of the screen. So, every step we'll need to add one latitude to
+the map. That's done by calculating the fractal along a circular
+path, so that every time the circle is a bit smaller than
+before. Hence, real time fractal zooming! (anybody read this
+far?) Pseudocode might be easier:
+
+repeat {
+  for latitude = 1 to 256 {
+    x = sin(latitude/128*pi) * zoomrate
+    y = cos(latitude/128*pi) * zoomrate
+    bitmap[longitude,latitude] = fractal(x,y);
+  }
+  draw_bitmap;
+  longitude++;
+  zoomrate=zoomrate * 0.95;
+} until end_of_zoom;
+
+By the way, with this technique, each new frame takes just 256
+bytes, so you could put, for example a 4096 frames long fractal
+zoomer in just 1MB uncompressed! (well using just rle should
+pack it to some 300kb at most, haven't tried the precalculation)
+
+- FRACTAL CALCULATION -
+
+I'll include the assembly source code of my fractal calculation
+routine in here, because it's mostly from fractint sources.
+(thanks stonesoup group!) Fractals are nice, use them, but don't
+overuse! So here comes:
+
+        MAXITER         EQU 255
+        FUDGEFACTOR     EQU 27
+
+        manx            dd ?
+        many            dd ?
+        xpos            dd ?
+        ypos            dd ?
+        k               dw ?
+
+        ;
+        ; Calculate Mandelbrot or Julia fractal
+        ;
+        calc_fractal:
+
+          push bx
+          push di
+
+          mov k,MAXITER
+
+          mov esi,manx
+          mov edi,many
+
+          cmp fractaltype,0             ;zero=mandelbrot, nonzero=julia
+          jne juliaparams
+          mov ecx,esi
+          mov ebp,edi
+          jmp kloop
+
+        juliaparams:
+          mov ecx,julix
+          mov ebp,juliy
+
+        kloop:
+          mov eax,esi
+          imul esi
+          shrd eax,edx,FUDGEFACTOR
+          shr edx,FUDGEFACTOR-1
+          jne kloopend1
+
+          mov ebx,eax
+
+          mov eax,edi
+          imul edi
+          shrd eax,edx,FUDGEFACTOR
+          shr edx,FUDGEFACTOR-1
+          jne kloopend1
+
+          add eax,ebx
+          add ebx,ebx
+
+          sub ebx,eax
+          cmp eax,4 shl FUDGEFACTOR
+          jae kloopend1
+
+          mov eax,edi
+          imul esi
+          shrd eax,edx,FUDGEFACTOR-1
+
+          add eax,ebp
+          mov edi,eax
+
+          add ebx,ecx
+          mov esi,ebx
+
+          dec k
+          jnz kloop
+
+        kloopend1:
+          mov ax,k                      ;return color in ax
+          pop di
+          pop bx
+
+          ret
+
+
+
+- CONTACTING ME -
+
+Thanks for all the offers, but I don't need a group anymore, I'm
+joining one already. I don't announce it yet as it isn't still
+official. But anyway, if you just want to tell or ask me
+anything, you're welcome to do it by email to:
