@@ -4,7 +4,7 @@
 * ~fractals-by-schwartz~
 In this article I'll share some tools and techniques that can be used to reconstruct the assembly source of old DOS ~.com~ programs.
 
-This README sets the stage and covers writing a small, custom, disassembler. [[./palettes.org][palettes.org]] meanders into x86 emulation and gets close to the target (a specific subset of the progam's behaviour). [[./stone.org][stone.org]] explains how the target works and provides a Python rewrite.
+This README sets the stage and covers writing a small, custom, disassembler. [[./palettes.org][palettes.org]] meanders into x86 emulation and gets close to the target (a specific subset of the progam's behaviour). [[./stone.org][stone.org]] explains how the target works and provides a Python rewrite. The [[./wasm][wasm]] directory contains a WASM implementation of the effect (you can see it in action [[https://www.108.bz/stone][here]]).
 
 ** Background
 [[https://www.pouet.net/prod.php?which=7502][Fractals by Schwartz]] is a DOS 4k intro from 1994, one of my favourites at the time. The intro displays a few effects:
